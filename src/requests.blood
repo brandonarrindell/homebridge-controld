@@ -1,0 +1,54 @@
+/// Requests to Control D, through Node's `fetch`.
+///
+/// A request `r` is a JavaScript object. One with a `switch` changes that profile, and the others read
+/// all of them. Every request ends exactly once, in [[finish]].
+namespace controld
+
+/// `limit` is in seconds and covers the whole answer. Nothing `fetch` throws is logged as it is,
+/// because its message can quote the token.
+pub fn send(r: J, method: str, path: str, content: J, limit: u64) needs { Node } {
+    let p = r.get(c"p")
+    r.set(c"what", r.str("$method $path"))
+    r.set(c"began", r.int(r.now()))
+    let headers = r.object()
+    headers.set(c"Authorization", r.str("Bearer ${p.get(c"token").text()}"))
+    headers.set(c"Content-Type", r.str("application/json"))
+    let options = r.object()
+    options.set(c"method", r.str(method))
+    options.set(c"headers", headers)
+    options.set(c"signal", r.global().get(c"AbortSignal").call(c"timeout", [r.int(limit * 1000)]))
+    if content.some() { options.set(c"body", r.str(content.stringify())) }
+    let answer = r.global().call(c"fetch", [r.str("https://api.controld.com$path"), options])
+    if answer.some() { let _ = answer.then(r, .Head, .Failed) } else { failed(r, answer) }
+}
+
+pub fn head(r: J, response: J) needs { Node } {
+    r.set(c"status", response.get(c"status"))
+    r.set(c"retry", response.get(c"headers").call(c"get", [r.str("retry-after")]))
+    let _ = response.call(c"text", []).then(r, .Body, .Failed)
+}
+
+pub fn body(r: J, text: J) needs { Node } {
+    let status = r.get(c"status").uint()
+    let answer = text.parsed()
+    let outcome: Outcome = if status != 200 { refusal(status, answer.get(c"error").get(c"code").uint()) }
+        else if answer.get(c"success").kind() == 2 && answer.flag(c"success") { .Good }
+        else { .Unreadable }
+    finish(r, outcome, answer, "HTTP $status")
+}
+
+pub fn failed(r: J, error: J) needs { Node } {
+    if error.get(c"name").text() == "TimeoutError" { finish(r, .Slow, error, "timeout") } else {
+        let code = error.get(c"cause").get(c"code").text()
+        finish(r, .Unreachable { code: code.clone() }, error, if code == "" { "network error" } else { code })
+    }
+}
+
+priv fn finish(r: J, outcome: Outcome, answer: J, summary: str) needs { Node } {
+    let p = r.get(c"p")
+    if p.flag(c"debug") && !p.flag(c"stopped") {
+        let took = (r.now().to_i64() - r.get(c"began").uint().to_i64())
+        p.say(c"info", "${r.get(c"what").text()}: $summary in $took ms")
+    }
+    if r.get(c"switch").some() { written(r, outcome) } else { refreshed(r, outcome, answer) }
+}

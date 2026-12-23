@@ -1,0 +1,194 @@
+/// JavaScript values through Node-API.
+///
+/// A `J` is only valid inside the callback that produced it, so nothing here outlives one. State
+/// that must survive lives on JavaScript objects, which callbacks receive as their `this`.
+namespace controld
+
+extern service Node {
+    @c_symbol("controld_callback") fn entry() -> std.ffi.CFn<(u64, u64) -> u64>
+    fn run(e: u64, info: u64) -> u64 = "controld_event"
+    fn trap_code() -> i32 = "blood_last_trap_code"
+    fn callback(e: u64, name: std.ffi.CStr, len: u64, cb: std.ffi.CFn<(u64, u64) -> u64>, tag: u64, mut r: u64) -> i32 = "napi_create_function"
+    fn info(e: u64, info: u64, mut count: u64, @ptr mut args: [u64], mut receiver: u64, mut tag: u64) -> i32 = "napi_get_cb_info"
+    fn get(e: u64, obj: u64, key: std.ffi.CStr, mut r: u64) -> i32 = "napi_get_named_property"
+    fn set(e: u64, obj: u64, key: std.ffi.CStr, value: u64) -> i32 = "napi_set_named_property"
+    fn at(e: u64, obj: u64, index: u32, mut r: u64) -> i32 = "napi_get_element"
+    fn call(e: u64, receiver: u64, func: u64, n: u64, @ptr args: [u64], mut r: u64) -> i32 = "napi_call_function"
+    fn make(e: u64, ctor: u64, n: u64, @ptr args: [u64], mut r: u64) -> i32 = "napi_new_instance"
+    fn global(e: u64, mut r: u64) -> i32 = "napi_get_global"
+    fn object(e: u64, mut r: u64) -> i32 = "napi_create_object"
+    fn array(e: u64, mut r: u64) -> i32 = "napi_create_array"
+    fn undef(e: u64, mut r: u64) -> i32 = "napi_get_undefined"
+    fn kind(e: u64, v: u64, mut r: i32) -> i32 = "napi_typeof"
+    fn is_array(e: u64, v: u64, mut r: u8) -> i32 = "napi_is_array"
+    fn boolean(e: u64, b: u8, mut r: u64) -> i32 = "napi_get_boolean"
+    fn truth(e: u64, v: u64, mut r: u64) -> i32 = "napi_coerce_to_bool"
+    fn bool_value(e: u64, v: u64, mut r: u8) -> i32 = "napi_get_value_bool"
+    fn double(e: u64, n: f64, mut r: u64) -> i32 = "napi_create_double"
+    fn double_value(e: u64, v: u64, mut r: f64) -> i32 = "napi_get_value_double"
+    fn text(e: u64, bytes: [u8], mut r: u64) -> i32 = "napi_create_string_utf8"
+    fn text_len(e: u64, v: u64, none: u64, zero: u64, mut r: u64) -> i32 = "napi_get_value_string_utf8"
+    fn text_read(e: u64, v: u64, mut bytes: [u8], mut r: u64) -> i32 = "napi_get_value_string_utf8"
+    fn raise(e: u64, error: u64) -> i32 = "napi_throw"
+    fn caught(e: u64, mut error: u64) -> i32 = "napi_get_and_clear_last_exception"
+}
+
+/// `h` is 0 when the operation that should have made it threw.
+@derive(Copy) pub struct J { e: u64, h: u64 = 0 }
+
+pub fn J.of(j: J, h: u64) -> J { J { e: j.e, h } }
+
+pub fn J.none(j: J) -> J needs { Node } {
+    let r: u64 = 0
+    let _ = Node.undef(j.e, mut r)
+    j.of(r)
+}
+
+/// `napi_valuetype`: 0 undefined, 1 null, 2 boolean, 3 number, 4 string, 6 object, 7 function.
+pub fn J.kind(j: J) -> i32 needs { Node } {
+    let r: i32 = 0
+    if j.h != 0 { let _ = Node.kind(j.e, j.h, mut r) }
+    r
+}
+pub fn J.some(j: J) -> bool needs { Node } { j.kind() > 1 }
+pub fn J.is_array(j: J) -> bool needs { Node } {
+    let r: u8 = 0
+    if j.h != 0 { let _ = Node.is_array(j.e, j.h, mut r) }
+    r != 0
+}
+
+pub fn J.yes(j: J) -> bool needs { Node } {
+    let v: u64 = 0
+    let r: u8 = 0
+    if j.h != 0 && Node.truth(j.e, j.h, mut v) == 0 { let _ = Node.bool_value(j.e, v, mut r) }
+    r != 0
+}
+
+pub fn J.global(j: J) -> J needs { Node } {
+    let r: u64 = 0
+    let _ = Node.global(j.e, mut r)
+    j.of(r)
+}
+pub fn J.object(j: J) -> J needs { Node } {
+    let r: u64 = 0
+    let _ = Node.object(j.e, mut r)
+    j.of(r)
+}
+pub fn J.array(j: J, items: Vec<J>) -> J needs { Node } {
+    let r: u64 = 0
+    let _ = Node.array(j.e, mut r)
+    let list = j.of(r)
+    for item in items { list.send(c"push", [item]) }
+    list
+}
+pub fn J.bool(j: J, b: bool) -> J needs { Node } {
+    let r: u64 = 0
+    let _ = Node.boolean(j.e, if b { 1 } else { 0 }, mut r)
+    j.of(r)
+}
+pub fn J.int(j: J, n: u64) -> J needs { Node } {
+    let r: u64 = 0
+    let _ = Node.double(j.e, n.to_f64(), mut r)
+    j.of(r)
+}
+pub fn J.str(j: J, s: str) -> J needs { Node } {
+    let r: u64 = 0
+    let _ = Node.text(j.e, std.bytes.of_str(s), mut r)
+    j.of(r)
+}
+
+/// `Number(j)`, but 0 for anything that isn't a finite one.
+pub fn J.number(j: J) -> f64 needs { Node } {
+    let r: f64 = 0.0
+    let n = j.global().call(c"Number", [j])
+    if n.h != 0 { let _ = Node.double_value(j.e, n.h, mut r) }
+    if r.is_finite() { r } else { 0.0 }
+}
+/// The same without a fraction, and 0 for negative numbers.
+pub fn J.uint(j: J) -> u64 needs { Node } {
+    let r = j.number()
+    if r >= 0.0 && r < 9007199254740992.0 { r.to_u64() } else { 0 }
+}
+/// "" for anything but a string.
+pub fn J.text(j: J) -> str needs { Node } {
+    let n: u64 = 0
+    if j.h == 0 || Node.text_len(j.e, j.h, 0, 0, mut n) != 0 || n == 0 { return "" }
+    let bytes: Vec<u8> = Vec.filled(n + 1, 0)
+    let used: u64 = 0
+    if Node.text_read(j.e, j.h, mut bytes, mut used) != 0 { return "" }
+    std.text.from_utf8_slice(bytes.view_of()[0..used]) ?? ""
+}
+
+pub fn J.get(j: J, key: std.ffi.CStr) -> J needs { Node } {
+    let r: u64 = 0
+    if j.some() && Node.get(j.e, j.h, key, mut r) != 0 { j.forget_error() }
+    if r == 0 { j.none() } else { j.of(r) }
+}
+pub fn J.flag(j: J, key: std.ffi.CStr) -> bool needs { Node } { j.get(key).yes() }
+pub fn J.set(j: J, key: std.ffi.CStr, v: J) needs { Node } {
+    if Node.set(j.e, j.h, key, v.h) != 0 { j.forget_error() }
+}
+pub fn J.items(j: J) -> Vec<J> needs { Node } {
+    let out: Vec<J> = []
+    for i in 0..j.get(c"length").uint() {
+        let r: u64 = 0
+        let _ = Node.at(j.e, j.h, i.to_u32(), mut r)
+        out.push(j.of(r))
+    }
+    out
+}
+
+/// Takes the pending exception, so the next Node-API call works again.
+priv fn J.forget_error(j: J) needs { Node } {
+    let r: u64 = 0
+    let _ = Node.caught(j.e, mut r)
+}
+/// Leaves `error` pending. Return the result straight to Node.
+pub fn J.raise(j: J, error: J) -> J needs { Node } {
+    let _ = Node.raise(j.e, error.h)
+    j.of(0)
+}
+
+/// Node-API doesn't check arguments, and one that is 0 would crash the whole process.
+priv fn J.handles(j: J, args: Vec<J>) -> Vec<u64> needs { Node } {
+    [if a.h == 0 { j.none().h } else { a.h } for a in args]
+}
+
+pub fn J.call(j: J, name: std.ffi.CStr, args: Vec<J>) -> J needs { Node } {
+    let r: u64 = 0
+    let argv = j.handles(args)
+    let f = j.get(name)
+    if Node.call(j.e, j.h, f.h, argv.len(), argv, mut r) != 0 {
+        j.forget_error()
+        return j.of(0)
+    }
+    j.of(r)
+}
+pub fn J.send(j: J, name: std.ffi.CStr, args: Vec<J>) needs { Node } { let _ = j.call(name, args) }
+/// `new j.name(...args)`
+pub fn J.make(j: J, name: std.ffi.CStr, args: Vec<J>) -> J needs { Node } {
+    let r: u64 = 0
+    let argv = j.handles(args)
+    if Node.make(j.e, j.get(name).h, argv.len(), argv, mut r) != 0 {
+        j.forget_error()
+        return j.of(0)
+    }
+    j.of(r)
+}
+
+/// A function that runs [[handle]] for `on`, with whatever `this` it is called with.
+pub fn J.function(j: J, on: On) -> J needs { Node } {
+    let r: u64 = 0
+    let _ = Node.callback(j.e, c"controld", 8, Node.entry(), on.tag(), mut r)
+    j.of(r)
+}
+/// The same, but `this` is always `j`.
+pub fn J.on(j: J, on: On) -> J needs { Node } { j.function(on).call(c"bind", [j]) }
+pub fn J.then(promise: J, owner: J, ok: On, failed: On) -> J needs { Node } {
+    promise.call(c"then", [owner.on(ok), owner.on(failed)])
+}
+
+pub fn J.now(j: J) -> u64 needs { Node } { j.global().get(c"Date").call(c"now", []).uint() }
+pub fn J.stringify(j: J) -> str needs { Node } { j.global().get(c"JSON").call(c"stringify", [j]).text() }
+/// `h` is 0 when it isn't JSON.
+pub fn J.parsed(j: J) -> J needs { Node } { j.global().get(c"JSON").call(c"parse", [j]) }

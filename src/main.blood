@@ -1,0 +1,83 @@
+/// The addon's entry point and its one callback.
+namespace controld
+
+pub const PLUGIN: str = "homebridge-controld"
+pub const PLATFORM: str = "ControlDPlatform"
+
+/// What a JavaScript function made by [[J.function]] does.
+@derive(Copy, Eq)
+pub enum On {
+    Load, Construct, Restore, Launch, Refresh, Shutdown,
+    Read, Write, Begin,
+    Head, Body, Failed,
+    Executor, Ignore,
+}
+
+const EVENTS: [On; 14] = [
+    .Load, .Construct, .Restore, .Launch, .Refresh, .Shutdown,
+    .Read, .Write, .Begin,
+    .Head, .Body, .Failed,
+    .Executor, .Ignore,
+]
+
+pub fn On.tag(on: On) -> u64 {
+    for i in 0..EVENTS.len() { if EVENTS[i] == on { return i } }
+    0
+}
+
+/// Returns the plugin initializer, which Homebridge calls with its API.
+@export("napi_register_module_v1")
+pub fn register(env: u64, exports: u64) -> u64 {
+    provide { Node } { J { e: env, h: exports }.function(.Load).h }
+}
+
+/// Node calls this one. A trap, which is a bug, ends only the innermost exported function, and that
+/// then returns 0. To HomeKit it would look like success, so this one always checks.
+@export("controld_callback")
+pub fn controld_callback(env: u64, info: u64) -> u64 {
+    provide { Node } {
+        let result = Node.run(env, info)
+        if Node.trap_code() == 0 { return result }
+        let (j, on, _) = received(env, info)
+        recover(j)
+        if on == .Write { j.raise(failure(j.get(c"p"))).h } else { j.none().h }
+    }
+}
+
+@export("controld_event")
+pub fn controld_event(env: u64, info: u64) -> u64 {
+    provide { Node } {
+        let (j, on, args) = received(env, info)
+        handle(j, on, j.of(args[0]), j.of(args[1]), j.of(args[2])).h
+    }
+}
+
+priv fn received(env: u64, info: u64) -> (J, On, Vec<u64>) needs { Node } {
+    let count: u64 = 3
+    let args: Vec<u64> = Vec.filled(3, 0)
+    let this: u64 = 0
+    let tag: u64 = 0
+    let _ = Node.info(env, info, mut count, mut args, mut this, mut tag)
+    (J { e: env, h: this }, EVENTS[tag], args)
+}
+
+/// `j` is the platform, a switch (`Read`, `Write`), a request (`Begin` to `Failed`) or a promise's owner.
+priv fn handle(j: J, on: On, a: J, b: J, c: J) -> J needs { Node } {
+    match on {
+        .Load => a.send(c"registerPlatform", [j.str(PLUGIN), j.str(PLATFORM), a.function(.Construct)]),
+        .Construct => return construct(j, a, b, c),
+        .Restore => restore(j, a),
+        .Launch => refresh(j),
+        .Refresh => refresh(j),
+        .Shutdown => shutdown(j),
+        .Read => return j.bool(filtering(j.get(c"accessory").get(c"context").get(c"profile"))),
+        .Write => return write(j, a.yes()),
+        .Begin => return begin(j),
+        .Head => head(j, a),
+        .Body => body(j, a),
+        .Failed => failed(j, a),
+        .Executor => { j.set(c"resolve", a); j.set(c"reject", b) }
+        .Ignore => (),
+    }
+    j.none()
+}
