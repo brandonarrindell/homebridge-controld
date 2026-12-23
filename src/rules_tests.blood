@@ -1,0 +1,56 @@
+namespace controld
+
+test "a token is printable ASCII without spaces" {
+    assert valid_token("api.0123456789abcdef")
+    for bad in ["", "a b", "a\nb", "tök", "a\tb"] { assert !valid_token(bad) }
+}
+
+test "the refresh interval stays between 5 seconds and an hour" {
+    assert interval_ms(60.0) == 60000
+    assert interval_ms(7.5) == 7500
+    assert interval_ms(0.0) == 60000
+    assert interval_ms(-3.0) == 60000
+    assert interval_ms(1.0) == 5000
+    assert interval_ms(1000000000000.0) == 3600000
+}
+
+test "a refused token and a busy Control D are asked less often" {
+    assert wait_ms(.Good, 60000, 0) == 60000
+    assert wait_ms(.Status { code: 503 }, 60000, 900) == 60000
+    assert wait_ms(.Refused { status: 401 }, 60000, 0) == 300000
+    assert wait_ms(.Refused { status: 403 }, 600000, 0) == 600000
+    assert wait_ms(.Status { code: 429 }, 60000, 0) == 60000
+    assert wait_ms(.Status { code: 429 }, 60000, 120) == 120000
+    assert wait_ms(.Status { code: 429 }, 60000, 9007199254740991) == 3600000
+}
+
+test "one problem is told once, and a refused token always" {
+    assert Problem.None.next(.Slow) == (.Trouble, true)
+    assert Problem.Trouble.next(.Unreadable) == (.Trouble, false)
+    assert Problem.Trouble.next(.Refused { status: 403 }) == (.Refused, true)
+    assert Problem.Refused.next(.Refused { status: 401 }) == (.Refused, false)
+    assert Problem.Refused.next(.Slow) == (.Refused, false)
+}
+
+test "every failure has a sentence" {
+    assert Outcome.Unreachable { code: "ENOTFOUND" }.explain(10) == "Can't reach Control D (ENOTFOUND)."
+    assert Outcome.Unreachable { code: "" }.explain(10) == "Can't reach Control D (network error)."
+    assert Outcome.Slow.explain(8) == "Control D took longer than 8 seconds to answer."
+    assert Outcome.Status { code: 503 }.explain(10) == "Control D answered with HTTP 503."
+    assert Outcome.Refused { status: 403 }.explain(10).starts_with("Control D refused the API token (HTTP 403). Create one")
+}
+
+test "a name stays on one line of the log" {
+    assert label("Privacy Profile") == "Privacy Profile"
+    assert label("a\nb\tc") == "a b c"
+    assert label("Büro 🏠") == "Büro 🏠"
+}
+
+test "a wrong token is told from a wrong request" {
+    assert refusal(400, 40001) == .Refused { status: 400 }
+    assert refusal(400, 40003) == .Status { code: 400 }
+    assert refusal(401, 0) == .Refused { status: 401 }
+    assert refusal(403, 40301) == .Refused { status: 403 }
+    assert refusal(403, 0) == .Status { code: 403 }
+    assert refusal(503, 40001) == .Status { code: 503 }
+}

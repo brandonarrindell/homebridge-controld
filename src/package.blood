@@ -1,0 +1,8 @@
+/// The native Homebridge plugin for Control D: Node-API bindings, HomeKit switches and Control D's API.
+Package {
+    name: "controld"
+    entry: "controld.register"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["napi_*", "controld_callback", "controld_event", "blood_last_trap_code"] }
+}

@@ -1,59 +1,36 @@
-<h1 align="center">Homebridge Control D</h1>
+# Homebridge Control D
 
-<p align="center">
-  <a href="https://www.npmjs.com/package/homebridge-controld"><img src="https://img.shields.io/npm/v/homebridge-controld.svg" alt="npm"></a>
-  <a href="https://www.npmjs.com/package/homebridge-controld"><img src="https://img.shields.io/npm/dt/homebridge-controld.svg" alt="npm"></a>
-</p>
+Adds a switch to Apple Home for each of your [Control D](https://controld.com) profiles. The switch turns the profile's filtering on and off.
 
-A Homebridge plugin to control [Control D](https://controld.com) DNS profile filtering through HomeKit.
+- **Off** pauses filtering for 24 hours. Control D then turns it back on by itself, and the switch follows.
+- **On** turns filtering back on right away.
 
-## What is Control D?
+Changes made in Control D show up at the next refresh. A profile you add there gets a switch without a restart, and one you delete loses it after an hour.
 
-Control D is a next-generation DNS service that gives you advanced filtering capabilities, analytics, and custom routing. It offers features like ad-blocking, malware protection, and content filtering across your devices.
+## Requirements
 
-## Features
+- Homebridge 2.6 or later (2.x)
+- Node.js 26.5 or later (26.x)
+- macOS on Apple silicon, or Linux x64 with glibc (not Alpine)
+- A Control D API token with **Write** permission. Create it under **API** in the [Control D dashboard](https://controld.com/dashboard).
 
-- ✅ Exposes Control D profiles as HomeKit switches
-- ✅ Enable or disable DNS filtering for profiles using the Home app or Siri
-- ✅ Automatically detects profile status changes
-- ✅ Easily integrate with HomeKit scenes and automations
-- ✅ Secure API connection with Control D
+## Install
 
-## Prerequisites
+On Linux x64, search for `homebridge-controld` in the Homebridge UI, or install it where Homebridge keeps its plugins:
 
-- [Homebridge](https://homebridge.io/) v1.8.0 or newer
-- A [Control D](https://controld.com) account
-- Control D API token
-
-## Installation
-
-### Option 1: Install through Homebridge UI
-
-1. Open the Homebridge UI
-2. Go to the "Plugins" tab
-3. Search for "homebridge-controld"
-4. Click "Install"
-
-### Option 2: Install through terminal
-
-```bash
-npm install -g homebridge-controld
+```sh
+npm install homebridge-controld
 ```
+
+The package on npm is for Linux x64 only. On a Mac, [build it](#build), pack it with `npm pack ./out/darwin-arm64`, and install the resulting file.
+
+With an older Node.js, stay on version 0.1.1, which is written in TypeScript.
+
+The plugin, platform and accessory IDs are the same as in version 0.1, so existing switches and settings carry over.
 
 ## Configuration
 
-You can configure the plugin through the Homebridge UI or by editing your `config.json` file directly.
-
-### Through Homebridge UI
-
-1. Navigate to the "Plugins" tab
-2. Find "Homebridge Control D" and click "Settings"
-3. Enter your Control D API token and other settings
-4. Save and restart Homebridge
-
-### Manual Configuration
-
-Add the following to your Homebridge `config.json` file:
+Use the plugin's settings in the Homebridge UI, or edit `config.json`:
 
 ```json
 {
@@ -61,191 +38,88 @@ Add the following to your Homebridge `config.json` file:
     {
       "platform": "ControlDPlatform",
       "name": "Control D",
-      "apiToken": "YOUR_CONTROL_D_API_TOKEN",
-      "refreshInterval": 60,
-      "debug": false
+      "apiToken": "YOUR_API_TOKEN",
+      "refreshInterval": 60
     }
   ]
 }
 ```
 
-### Configuration Options
+| Key | Default | Meaning |
+|---|---|---|
+| `platform` | | Must be `ControlDPlatform`. |
+| `name` | `Control D` | Name shown in the Homebridge log. |
+| `apiToken` | | Your Control D API token. Required. |
+| `refreshInterval` | `60` | Seconds between refreshes, from 5 to 3600. |
+| `debug` | `false` | Log every request to Control D. |
 
-| Option | Required | Default | Description |
-|--------|----------|---------|-------------|
-| `platform` | Yes | | Must be "ControlDPlatform" |
-| `name` | Yes | "Control D" | Name for your Control D platform |
-| `apiToken` | Yes | | Your Control D API token |
-| `refreshInterval` | No | 60 | Interval in seconds to refresh profile status |
-| `debug` | No | false | Enable additional debug logging |
+## What the log says
 
-## API Token Configuration
+| Message | Meaning |
+|---|---|
+| `Connected to Control D. Profiles: A, B (filtering off), C.` | The first refresh worked. |
+| `A: filtering off for 24 hours` | Switched in Apple Home. |
+| `A: filtering is now on in Control D` | Changed in Control D, or the 24 hours ended. |
+| `Added a switch for A` | A new profile appeared. |
+| `A is no longer in Control D. Its switch will be removed in an hour.` | HomeKit forgets the room and automations of a removed switch, so there is time to notice a mistake, such as the token of another account. |
+| `Removed the switch for A, which is no longer in Control D` | The hour is over. |
+| `Can't reach Control D (ENOTFOUND). …` | A network problem. The code in brackets says which. |
+| `Control D took longer than 10 seconds to answer. …` | The refresh was given up. |
+| `Control D answered with HTTP 503. …` | A problem at Control D, or too many requests (HTTP 429). |
+| `Control D sent an unreadable answer. …` | The answer was not in the expected form. |
+| `Control D listed no profiles. …` | The account has no profiles. No switch is removed. |
+| `Control D is answering again` | The problem is over. |
+| `A: filtering could not be turned off. …` | The change failed, for the reason that follows. The switch goes back to its real state. |
+| `Control D refused the API token (HTTP 400). …` | The token is wrong, revoked or lacks Write permission. |
+| `The API token is missing or malformed. …` | Enter a token in the settings and restart Homebridge. |
 
-## Getting Your Control D API Token
+A problem is logged once, not at every refresh. The plugin keeps trying, and the switches keep their last state meanwhile. After a refused token it waits at least 5 minutes between tries.
 
-To use this plugin, you need a valid API token from Control D with the appropriate permissions:
+With `debug` on, each request adds a line such as `GET /profiles: HTTP 200 in 84 ms`. The token is never logged.
 
-1. Log in to your Control D dashboard at [https://controld.com/dashboard](https://controld.com/dashboard)
-2. Go to "Settings" in the left sidebar
-3. Click on "API" in the settings menu
-4. Click "Create API Token"
-5. Give your token a name (e.g., "Homebridge")
-6. **Required Permissions**: Make sure to select these permissions:
-   - `profiles:read` - Required to list available DNS profiles
-   - `profiles:write` - Required to modify DNS profiles
+## Build
 
-   **Important**: You must select BOTH permissions above
+You need Node.js 26.5+ and [Blood](https://blood-lang.org) 0.0.19. The scripts look for Blood in `$BLOOD_HOME`, then in `.toolchain/` in this folder, then on the `PATH`. macOS also needs the Xcode Command Line Tools; Linux needs Clang 16+ and GCC.
 
-7. Click "Generate Token"
-8. Copy the token immediately (you won't be able to see it again)
-
-## API Endpoints Used
-
-This plugin interacts with the following Control D API endpoints:
-
-- `GET /profiles` - Retrieves list of available DNS profiles
-- `PUT /profiles/{profileId}` - Updates a profile's filtering settings
-
-## Common Authentication Errors
-
-If you see error messages like these in your Homebridge logs:
-
-```
-[Control D] Failed to get profiles: AxiosError: Request failed with status code 403
+```sh
+npm run build
 ```
 
-This indicates an authentication problem. The most common issue is missing permissions:
+This creates a complete npm package folder for the current computer: `out/darwin-arm64` or `out/linux-x64`.
 
-### Error Code 40301 - Missing Endpoint Permission
+A Mac can also do the compiling for Linux. This needs Homebrew's LLVM (`brew install llvm`):
 
-If you see a message like:
-```
-This token does not have access to this endpoint
-```
-
-This means your token is valid but doesn't have the required permissions. You need to:
-
-1. Go to Control D dashboard → Settings → API
-2. Revoke your existing token (it cannot be modified)
-3. Create a new token with the required permissions listed above
-4. Update your Homebridge config with the new token
-5. Restart Homebridge
-
-### Other Common Issues
-
-1. **Invalid token**: Make sure you've copied the full token correctly
-2. **Account issues**: Verify your Control D account is active
-3. **Token revoked**: If you've revoked the token, you'll need to create a new one
-
-## Troubleshooting API Access
-
-1. Test your token using curl:
-   ```bash
-   curl -X GET "https://api.controld.com/profiles" \
-     -H "Content-Type: application/json" \
-     -H "Authorization: Bearer YOUR_TOKEN_HERE"
-   ```
-   
-2. Check the response:
-   - If you get data back, your token is working
-   - If you get a 403 error with code 40301, your token is missing permissions
-   - If you get another error, check the error message for details
-
-3. Create a new token with the correct permissions if needed
-
-## Usage
-
-After setting up the plugin and restarting Homebridge, your Control D profiles will appear as switches in the Home app.
-
-### Basic Usage
-
-- **Turn ON a profile switch**: Enables DNS filtering for that profile
-- **Turn OFF a profile switch**: Disables DNS filtering for that profile
-- **Refresh status**: The plugin automatically refreshes profile status every minute (configurable)
-
-### HomeKit Automation Examples
-
-- **Schedule filter changes**: Create automations to enable/disable filtering based on time of day
-- **Activate filters when leaving home**: Use location-based triggers to enable stricter filtering
-- **Scene integration**: Include filtering changes in your HomeKit scenes
-
-## Troubleshooting
-
-### Common Issues
-
-#### Plugin not showing in HomeKit
-
-- Ensure Homebridge is running properly
-- Check that your API token is correct
-- Verify your Control D account has at least one profile
-
-#### Can't toggle profile filtering
-
-- Verify your API token has the necessary permissions
-- Check if your Control D account has at least one profile
-
-#### Updates not reflecting in the Home app
-
-- Try increasing the refresh interval in the configuration
-- Restart Homebridge
-
-### Viewing Logs
-
-For detailed troubleshooting, enable debug mode by setting `"debug": true` in your configuration. You can view the logs through the Homebridge UI or in the Homebridge log file.
-
-## Development
-
-This section is for developers who want to contribute to or modify the plugin.
-
-### Development Setup
-
-1. Clone the repository:
-   ```
-   git clone https://github.com/brandonarrindell/homebridge-controld.git
-   cd homebridge-controld
-   ```
-
-2. Install dependencies:
-   ```
-   npm install
-   ```
-
-3. Create a `.env` file in the project root with your Control D API token:
-   ```
-   CONTROLD_API_TOKEN=api.your_token_here
-   ```
-   **Note**: The `.env` file is only used for development and testing. It should never be committed to the repository.
-
-4. Build the plugin:
-   ```
-   npm run build
-   ```
-
-### Running Tests
-
-Tests are provided for development purposes to ensure the API client works correctly. These tests require a valid Control D API token with proper permissions.
-
-```
-npm test
+```sh
+sh scripts/build.sh linux-archive    # on the Mac, creates out/linux-x64.a
 ```
 
-**Important**: The integration tests make real API calls that may temporarily change your profile settings. While the tests attempt to restore settings to their original state, they should only be run in a development environment, not on production profiles.
+Copy `out/linux-x64.a`, `scripts`, `licenses`, `LICENSE`, `README.md`, `package.json` and `config.schema.json` to a folder on the Linux computer, and link it there. That step needs only GCC and Node.js:
 
-See the `test/README.md` file for more details about the test structure.
+```sh
+sh scripts/build.sh link-linux       # on Linux, creates out/linux-x64
+```
 
-### Development Workflow
+Linux builds run on any x64 processor, including those without AVX.
 
-1. Make your changes
-2. Run tests: `npm test`
-3. Build the plugin: `npm run build`
-4. Link for local testing: `npm link`
-5. Test in Homebridge: Configure Homebridge to use your development version
+## Test
 
-## Support and Contribution
+```sh
+npm ci --ignore-scripts
+npm run check    # Blood's checks, lint and unit tests
+npm run build
+npm test         # tests of the built plugin
+npm run test:crash   # builds a copy with bugs in it, and checks what is left standing
+```
 
-- Report issues on GitHub
-- Pull requests are welcome!
+The tests need no API token and send nothing to Control D.
+
+## Limits
+
+- HomeKit waits about 9 seconds for a change. One that Control D answers later can still take effect after the Home app showed an error. The switch shows the real state at the next refresh.
+- Blood is an early pre-alpha language, and its makers advise against using it in production.
+- HTTPS requests go through Node's built-in `fetch`, not through Blood's own networking.
+- Node.js still calls loading native addons with `import()` experimental, and may print a warning about it.
 
 ## License
 
-Apache-2.0
+[Apache-2.0](LICENSE). The built plugin contains parts of Blood, under the licenses in [licenses/blood](licenses/blood).

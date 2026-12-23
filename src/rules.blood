@@ -1,0 +1,100 @@
+/// What the plugin decides and says. Pure functions, with no I/O.
+namespace controld
+
+pub const DAY: u64 = 86400
+pub const READ_LIMIT: u64 = 10
+pub const WRITE_LIMIT: u64 = 8
+/// How soon after a failed change the real state is read, in milliseconds.
+pub const RECHECK_MS: u64 = 2000
+
+/// How long a profile has to be gone before its switch goes, in milliseconds.
+pub const REMOVE_MS: u64 = 3600000
+
+const NEW_TOKEN: str = "Create one with Write permission under API at https://controld.com/dashboard and enter it in the plugin settings."
+
+/// How a request ended.
+@derive(Eq)
+pub enum Outcome {
+    Good
+    /// The transport failed, with Node's error code or "".
+    Unreachable { code: str }
+    Slow
+    /// Control D doesn't accept the token.
+    Refused { status: u64 }
+    Status { code: u64 }
+    Unreadable
+    /// A good answer without a single profile.
+    Empty
+    /// The plugin itself failed.
+    Broken
+}
+
+/// What a status other than 200 means. `reason` is Control D's own error code, or 0: a wrong or revoked
+/// token gives HTTP 400 with 40001. A 403 without one comes from something in between, such as a firewall.
+pub fn refusal(status: u64, reason: u64) -> Outcome {
+    if status == 401 || (status == 403 && reason != 0) || (status == 400 && reason == 40001) { return .Refused { status } }
+    .Status { code: status }
+}
+
+pub fn Outcome.refused(o: Outcome) -> bool {
+    match o { .Refused { .. } => true, _ => false }
+}
+
+/// One sentence, or two when the user has to do something about it.
+pub fn Outcome.explain(o: Outcome, limit: u64) -> str {
+    match o {
+        .Good => "",
+        .Unreachable { code } => "Can't reach Control D (${if code == "" { "network error" } else { code }}).",
+        .Slow => "Control D took longer than $limit seconds to answer.",
+        .Refused { status } => "Control D refused the API token (HTTP $status). $NEW_TOKEN",
+        .Status { code } => "Control D answered with HTTP $code.",
+        .Unreadable => "Control D sent an unreadable answer.",
+        .Empty => "Control D listed no profiles.",
+        .Broken => "The plugin had an internal error.",
+    }
+}
+
+pub fn no_token() -> str { "The API token is missing or malformed. $NEW_TOKEN" }
+
+/// `fetch` refuses anything else in a header, with an error that quotes the token.
+pub fn valid_token(token: str) -> bool {
+    for i in 0..token.len() { if token.byte(i) < 33 || token.byte(i) > 126 { return false } }
+    !token.is_empty()
+}
+
+/// The configured seconds between refreshes, in milliseconds.
+pub fn interval_ms(seconds: f64) -> u64 {
+    if !(seconds > 0.0) { return 60000 }
+    if seconds < 5.0 { return 5000 }
+    if seconds > 3600.0 { return 3600000 }
+    (seconds * 1000.0).to_u64()
+}
+
+/// The wait before the next refresh. `retry_after` is in seconds, 0 without one.
+pub fn wait_ms(o: Outcome, every: u64, retry_after: u64) -> u64 {
+    let least: u64 = 0
+    if o.refused() { least = 300000 }
+    if (o == .Status { code: 429 }) { least = std.num.min(retry_after, 3600) * 1000 }
+    std.num.max(every, least)
+}
+
+/// The problem the log last told about.
+@derive(Copy, Eq) pub enum Problem { None, Trouble, Refused }
+
+/// What to remember after a failure, and whether that deserves a line of its own.
+pub fn Problem.next(p: Problem, o: Outcome) -> (Problem, bool) {
+    if o.refused() { return (.Refused, p != .Refused) }
+    if p == .None { (.Trouble, true) } else { (p, false) }
+}
+
+/// Keeps a name on one line of the log.
+pub fn label(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        out.push_byte(if c < 32 || c == 127 { 32 } else { c })
+    }
+    out.to_str() ?? ""
+}
+
+pub fn word(on: bool) -> str { if on { "on" } else { "off" } }

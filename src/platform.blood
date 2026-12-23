@@ -1,0 +1,329 @@
+/// The platform and its switches, one for each Control D profile.
+///
+/// The platform object holds `accessories` (UUID to switch) and `tick`, which counts refreshes and
+/// changes, so that a refresh can tell whether a switch changed while it was on its way.
+namespace controld
+
+pub fn construct(p: J, log: J, config: J, api: J) -> J needs { Node } {
+    p.set(c"log", log)
+    p.set(c"api", api)
+    p.set(c"accessories", p.global().make(c"Map", []))
+    p.set(c"unmade", p.global().make(c"Set", []))
+    p.set(c"tick", p.int(0))
+    p.set(c"problem", p.int(0))
+    let interval = config.get(c"refreshInterval")
+    let numeric = interval.kind() == 3 || interval.kind() == 4 // a number, or a text such as "60"
+    p.set(c"every", p.int(interval_ms(if numeric { interval.number() } else { 0.0 })))
+    p.set(c"debug", config.get(c"debug"))
+    p.set(c"configureAccessory", p.on(.Restore))
+    let token = config.get(c"apiToken").text().trim()
+    if valid_token(token) {
+        p.set(c"token", p.str(token))
+        api.send(c"on", [p.str("didFinishLaunching"), p.on(.Launch)])
+    } else {
+        p.set(c"stopped", p.bool(true))
+        p.say(c"error", no_token())
+    }
+    api.send(c"on", [p.str("shutdown"), p.on(.Shutdown)])
+    p
+}
+
+pub fn J.say(p: J, level: std.ffi.CStr, text: str) needs { Node } { p.get(c"log").send(level, [p.str(text)]) }
+
+/// Counts one up and returns the new count.
+pub fn tick(p: J) -> u64 needs { Node } {
+    let n = p.get(c"tick").uint() + 1
+    p.set(c"tick", p.int(n))
+    n
+}
+
+pub fn shutdown(p: J) needs { Node } {
+    p.set(c"stopped", p.bool(true))
+    p.global().send(c"clearTimeout", [p.get(c"timer")])
+}
+
+/// After a trap: say so once, refuse the change it happened in, and keep refreshing.
+pub fn recover(j: J) needs { Node } {
+    let p = if j.flag(c"p") { j.get(c"p") } else { j }
+    if !p.flag(c"stopped") && !p.flag(c"broken") { p.say(c"error", "The Control D plugin had an internal error.") }
+    p.set(c"broken", p.bool(true))
+    if j.flag(c"switch") {
+        j.send(c"reject", [failure(p)])
+        written(j, .Broken)
+    } else if j.flag(c"accessory") { j.set(c"waiting", p.int(0)) }
+    else { schedule(p, p.get(c"every").uint()) }
+}
+
+pub fn schedule(p: J, ms: u64) needs { Node } {
+    p.set(c"refreshing", p.bool(false))
+    if p.flag(c"stopped") { return }
+    let g = p.global()
+    g.send(c"clearTimeout", [p.get(c"timer")])
+    p.set(c"timer", g.call(c"setTimeout", [p.on(.Refresh), p.int(ms)]))
+}
+
+/// The state soon, for a change that failed. A refresh that is on its way is followed by another one.
+priv fn recheck(p: J) needs { Node } {
+    if p.flag(c"refreshing") { p.set(c"soon", p.bool(true)) } else { schedule(p, RECHECK_MS) }
+}
+
+pub fn refresh(p: J) needs { Node } {
+    if p.flag(c"stopped") { return }
+    p.set(c"refreshing", p.bool(true))
+    let r = p.object()
+    r.set(c"p", p)
+    r.set(c"tick", p.int(tick(p)))
+    send(r, "GET", "/profiles", p.none(), READ_LIMIT)
+}
+
+/// `answer` is what Control D sent, when `outcome` is good.
+pub fn refreshed(r: J, outcome: Outcome, answer: J) needs { Node } {
+    let p = r.get(c"p")
+    if p.flag(c"stopped") { return }
+    let profiles = answer.get(c"body").get(c"profiles")
+    let end = if outcome == .Good { judge(profiles) } else { outcome }
+    if end == .Good { update(p, r.get(c"tick").uint(), profiles.items()) } else { trouble(p, end) }
+    let wait = wait_ms(end, p.get(c"every").uint(), r.get(c"retry").uint())
+    schedule(p, if p.flag(c"soon") { RECHECK_MS } else { wait })
+    p.set(c"soon", p.bool(false))
+}
+
+/// One profile that can't be read makes the whole list worthless: its switch would look removed, or on.
+priv fn judge(profiles: J) -> Outcome needs { Node } {
+    if !profiles.is_array() { return .Unreadable }
+    let list = profiles.items()
+    if list.is_empty() { return .Empty }
+    for profile in list {
+        if profile.get(c"PK").text() == "" || profile.get(c"name").kind() != 4 { return .Unreadable }
+        for pause in [profile.get(c"disable_ttl"), profile.get(c"disable")] {
+            // Not a Unix time of this century, so it isn't known until when, if at all.
+            if pause.yes() && pause.uint() < 1000000000 { return .Unreadable }
+        }
+    }
+    .Good
+}
+
+priv const PROBLEMS: [Problem; 3] = [.None, .Trouble, .Refused]
+
+priv fn trouble(p: J, outcome: Outcome) needs { Node } {
+    let (problem, news) = PROBLEMS[p.get(c"problem").uint()].next(outcome)
+    p.set(c"problem", p.int(if problem == .Refused { 2 } else { 1 }))
+    if !news { return }
+    let why = outcome.explain(READ_LIMIT)
+    if problem == .Refused { p.say(c"error", why) } else { p.say(c"warn", "$why Switches keep their last state.") }
+}
+
+priv fn update(p: J, began: u64, profiles: Vec<J>) needs { Node } {
+    let first = !p.flag(c"ready")
+    if first {
+        let names: Vec<str> = []
+        for profile in profiles { names.push("${label(title(profile))}${if filtering(profile) { "" } else { " (filtering off)" }}") }
+        p.say(c"info", "Connected to Control D. Profiles: ${std.text.join(names, ", ")}.")
+    } else if p.flag(c"problem") { p.say(c"info", "Control D is answering again") }
+    p.set(c"ready", p.bool(true))
+    p.set(c"problem", p.int(0))
+
+    let all = p.get(c"accessories")
+    for profile in profiles {
+        let id = p.get(c"api").get(c"hap").get(c"uuid").call(c"generate", [profile.get(c"PK")])
+        let s = all.call(c"get", [id])
+        if s.some() { follow(s, profile, began, first) } else { s = add(p, id, profile, first) }
+        if s.some() { s.set(c"seen", p.int(began)) }
+    }
+    for s in p.global().get(c"Array").call(c"from", [all.call(c"values", [])]).items() {
+        if s.get(c"seen").uint() == began { s.set(c"missing", p.none()) } else { miss(p, s) }
+    }
+}
+
+/// HomeKit forgets the room and automations of a switch that goes, so it stays for an hour of good
+/// answers without its profile. The clock is one that nobody can set.
+priv fn miss(p: J, s: J) needs { Node } {
+    let now = p.global().get(c"performance").call(c"now", []).uint()
+    if !s.get(c"missing").some() {
+        s.set(c"missing", p.int(now))
+        p.say(c"warn", "${name_of(s)} is no longer in Control D. Its switch will be removed in an hour.")
+    } else if now >= s.get(c"missing").uint() + REMOVE_MS && s.get(c"waiting").uint() == 0 { remove(p, s) }
+}
+
+/// The name HomeKit and the log use.
+priv fn title(profile: J) -> str needs { Node } {
+    let name = profile.get(c"name").text()
+    if name.trim() == "" { profile.get(c"PK").text() } else { name }
+}
+
+/// When the pause of a profile ends, as a Unix time in seconds, or 0.
+///
+/// A paused profile has it in `disable_ttl`. A running one has `disable: null` instead.
+priv fn paused_until(profile: J) -> u64 needs { Node } {
+    std.num.max(profile.get(c"disable_ttl").uint(), profile.get(c"disable").uint())
+}
+
+/// Works for a profile from Control D, and for one from an accessory's context, which also has
+/// `filteringEnabled`. After a change, the TypeScript version left an old `disable_ttl` beside it.
+pub fn filtering(profile: J) -> bool needs { Node } {
+    let stored = profile.get(c"filteringEnabled")
+    if stored.yes() { return true }
+    let until = paused_until(profile)
+    if until > 0 { until <= profile.now() / 1000 } else { !stored.some() }
+}
+
+pub fn restore(p: J, accessory: J) needs { Node } { let _ = attach(p, accessory) }
+
+/// Makes the switch of an accessory, with its handlers.
+priv fn attach(p: J, accessory: J) -> J needs { Node } {
+    let s = p.object()
+    s.set(c"p", p)
+    s.set(c"accessory", accessory)
+    s.set(c"lane", p.global().get(c"Promise").call(c"resolve", []))
+    let kinds = p.get(c"api").get(c"hap").get(c"Service")
+    let service = accessory.call(c"getService", [kinds.get(c"Switch")])
+    if !service.some() { service = accessory.call(c"addService", [kinds.get(c"Switch")]) }
+    s.set(c"service", service)
+    let on = service.call(c"getCharacteristic", [p.characteristic(c"On")])
+    s.set(c"on", on)
+    on.send(c"onGet", [s.on(.Read)])
+    on.send(c"onSet", [s.on(.Write)])
+    show(s, filtering(accessory.get(c"context").get(c"profile")))
+    p.get(c"accessories").send(c"set", [accessory.get(c"UUID"), s])
+    s
+}
+
+priv fn J.characteristic(p: J, name: std.ffi.CStr) -> J needs { Node } {
+    p.get(c"api").get(c"hap").get(c"Characteristic").get(name)
+}
+
+priv fn show(s: J, on: bool) needs { Node } {
+    s.set(c"shown", s.bool(on))
+    s.get(c"on").send(c"updateValue", [s.bool(on)])
+}
+
+/// Undefined when Homebridge refuses to make the accessory. The next refresh tries again.
+priv fn add(p: J, id: J, profile: J, first: bool) -> J needs { Node } {
+    let name = title(profile)
+    let api = p.get(c"api")
+    let accessory = api.make(c"platformAccessory", [p.str(name), id])
+    if !accessory.some() {
+        let told = p.get(c"unmade")
+        if !told.call(c"has", [id]).yes() { p.say(c"warn", "Homebridge could not make a switch for ${label(name)}") }
+        told.send(c"add", [id])
+        return p.none()
+    }
+    let s = attach(p, accessory)
+    let _ = keep(s, profile, paused_until(profile), filtering(profile))
+    show(s, filtering(profile))
+    api.send(c"registerPlatformAccessories", [p.str(PLUGIN), p.str(PLATFORM), p.array([accessory])])
+    if !first { p.say(c"info", "Added a switch for ${label(name)}") }
+    s
+}
+
+priv fn remove(p: J, s: J) needs { Node } {
+    let accessory = s.get(c"accessory")
+    p.get(c"accessories").send(c"delete", [accessory.get(c"UUID")])
+    p.get(c"api").send(c"unregisterPlatformAccessories", [p.str(PLUGIN), p.str(PLATFORM), p.array([accessory])])
+    p.say(c"info", "Removed the switch for ${name_of(s)}, which is no longer in Control D")
+}
+
+/// Takes over what a refresh that began at `began` found.
+priv fn follow(s: J, profile: J, began: u64, first: bool) needs { Node } {
+    if s.get(c"waiting").uint() > 0 || s.get(c"touched").uint() > began { return }
+    let on = filtering(profile)
+    let changed = s.flag(c"shown") != on
+    save(s, profile, paused_until(profile), on)
+    show(s, on)
+    if changed && !first { s.get(c"p").say(c"info", "${name_of(s)}: filtering is now ${word(on)} in Control D") }
+}
+
+pub fn name_of(s: J) -> str needs { Node } {
+    let accessory = s.get(c"accessory")
+    let name = label(title(accessory.get(c"context").get(c"profile")))
+    if name == "" { label(accessory.get(c"displayName").text()) } else { name }
+}
+
+/// Stores a profile's state with its accessory. False when nothing changed.
+priv fn keep(s: J, profile: J, until: u64, on: bool) -> bool needs { Node } {
+    let p = s.get(c"p")
+    let accessory = s.get(c"accessory")
+    let kept = p.object()
+    kept.set(c"PK", profile.get(c"PK"))
+    kept.set(c"name", profile.get(c"name"))
+    kept.set(c"disable_ttl", p.int(if on { 0 } else { until }))
+    kept.set(c"filteringEnabled", p.bool(on))
+    let context = accessory.get(c"context")
+    if context.get(c"profile").stringify() == kept.stringify() { return false }
+    context.set(c"profile", kept)
+    let about = accessory.call(c"getService", [p.get(c"api").get(c"hap").get(c"Service").get(c"AccessoryInformation")])
+    about.send(c"setCharacteristic", [p.characteristic(c"Manufacturer"), p.str("Control D")])
+    about.send(c"setCharacteristic", [p.characteristic(c"Model"), p.str("DNS Profile")])
+    about.send(c"setCharacteristic", [p.characteristic(c"SerialNumber"), kept.get(c"PK")])
+    s.get(c"service").send(c"setCharacteristic", [p.characteristic(c"Name"), p.str(title(kept))])
+    true
+}
+
+/// The same for an accessory Homebridge already has, which then writes it to its cache.
+priv fn save(s: J, profile: J, until: u64, on: bool) needs { Node } {
+    if keep(s, profile, until, on) {
+        let p = s.get(c"p")
+        p.get(c"api").send(c"updatePlatformAccessories", [p.array([s.get(c"accessory")])])
+    }
+}
+
+/// HomeKit turns a switch. The changes of one switch are sent one after the other.
+pub fn write(s: J, on: bool) -> J needs { Node } {
+    let p = s.get(c"p")
+    let promise = p.global().get(c"Promise")
+    let profile = s.get(c"accessory").get(c"context").get(c"profile")
+    if p.flag(c"stopped") || profile.get(c"PK").text() == "" { return promise.call(c"reject", [failure(p)]) }
+    s.set(c"waiting", p.int(s.get(c"waiting").uint() + 1))
+    let r = p.object()
+    r.set(c"p", p)
+    r.set(c"switch", s)
+    r.set(c"want", p.bool(on))
+    let answer = p.global().make(c"Promise", [r.on(.Executor)])
+    r.set(c"answer", answer)
+    s.set(c"lane", s.get(c"lane").then(r, .Begin, .Begin))
+    answer
+}
+
+/// It is this change's turn. The returned promise ends when it has been answered.
+pub fn begin(r: J) -> J needs { Node } {
+    let p = r.get(c"p")
+    let profile = r.get(c"switch").get(c"accessory").get(c"context").get(c"profile")
+    if p.flag(c"stopped") { r.send(c"reject", [failure(p)]) } else {
+        let until = if r.flag(c"want") { 0 } else { p.now() / 1000 + DAY }
+        r.set(c"until", p.int(until))
+        let change = p.object()
+        change.set(c"disable_ttl", p.int(until))
+        let id = p.global().call(c"encodeURIComponent", [profile.get(c"PK")]).text()
+        send(r, "PUT", "/profiles/$id", change, WRITE_LIMIT)
+    }
+    r.get(c"answer").then(r, .Ignore, .Ignore)
+}
+
+pub fn written(r: J, outcome: Outcome) needs { Node } {
+    let p = r.get(c"p")
+    let s = r.get(c"switch")
+    let on = r.flag(c"want")
+    let good = outcome == .Good
+    s.set(c"waiting", p.int(std.num.max(s.get(c"waiting").uint(), 1) - 1))
+    s.set(c"touched", p.int(tick(p)))
+    if good {
+        if !p.flag(c"stopped") {
+            s.set(c"shown", p.bool(on))
+            save(s, s.get(c"accessory").get(c"context").get(c"profile"), r.get(c"until").uint(), on)
+            p.say(c"info", "${name_of(s)}: filtering ${if on { "on" } else { "off for 24 hours" }}")
+        }
+        r.send(c"resolve", [])
+        return
+    }
+    r.send(c"reject", [failure(p)])
+    if p.flag(c"stopped") { return }
+    let text = "${name_of(s)}: filtering could not be turned ${word(on)}. ${outcome.explain(WRITE_LIMIT)}"
+    p.say(if outcome.refused() { c"error" } else { c"warn" }, text)
+    if wait_ms(outcome, 0, 3600) == 0 { recheck(p) } // not when Control D wants to be left alone
+}
+
+/// What HomeKit shows as "No Response".
+pub fn failure(p: J) -> J needs { Node } {
+    let hap = p.get(c"api").get(c"hap")
+    hap.make(c"HapStatusError", [hap.get(c"HAPStatus").get(c"SERVICE_COMMUNICATION_FAILURE")])
+}

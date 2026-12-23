@@ -5,18 +5,23 @@
   "strictValidation": false,
   "schema": {
     "type": "object",
+    "required": [
+      "name",
+      "apiToken"
+    ],
     "properties": {
       "name": {
         "title": "Name",
         "type": "string",
-        "required": true,
         "default": "Control D"
       },
       "apiToken": {
         "title": "API Token",
         "type": "string",
-        "required": true,
-        "description": "API token from Control D. You need a token with profiles:read and profiles:write permissions. Get it from https://controld.com/dashboard → Settings → API."
+        "description": "Needs Write permission. Create it under API in the Control D dashboard: https://controld.com/dashboard",
+        "x-schema-form": {
+          "type": "password"
+        }
       },
       "refreshInterval": {
         "title": "Refresh Interval",
@@ -24,15 +29,15 @@
         "minimum": 5,
         "maximum": 3600,
         "default": 60,
-        "description": "Interval in seconds to refresh profile status"
+        "description": "Seconds between checks for changes made in Control D."
       },
       "debug": {
         "title": "Debug Logging",
         "type": "boolean",
         "default": false,
-        "description": "Enable debug logging"
+        "description": "Log every request to Control D"
       }
     }
   },
-  "footerDisplay": "This plugin creates HomeKit switches to toggle DNS filtering for each of your Control D profiles. Each profile will appear as a switch that can be turned on/off to enable or disable DNS filtering for that profile."
+  "footerDisplay": "Each Control D profile becomes a switch. Turning a switch off pauses that profile's filtering for 24 hours."
 }

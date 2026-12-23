@@ -2,9 +2,9 @@
   "name": "homebridge-controld",
   "displayName": "Homebridge Control D",
   "type": "module",
-  "version": "0.1.1",
-  "private": false,
-  "description": "Homebridge plugin for controlling Control D DNS profiles",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Turn the filtering of your Control D profiles on and off in Apple Home.",
   "author": {
     "name": "Brandon Arrindell",
     "url": "https://github.com/brandonarrindell"
@@ -24,35 +24,23 @@
     "dns",
     "filter"
   ],
-  "main": "dist/index.js",
+  "main": "./controld.node",
+  "files": [
+    "controld.node",
+    "config.schema.json",
+    "licenses"
+  ],
   "engines": {
-    "node": "^18.20.4 || ^20.18.0 || ^22.10.0 || ^23.0.0",
-    "homebridge": "^1.8.0 || ^2.0.0-beta.0"
+    "node": "^26.5.0",
+    "homebridge": "^2.6.0"
   },
   "scripts": {
-    "build": "rimraf ./dist && tsc",
-    "lint": "eslint . --max-warnings=0",
-    "prepublishOnly": "npm run lint && npm run build",
-    "watch": "npm run build && npm link && nodemon",
-    "test": "jest"
-  },
-  "dependencies": {
-    "axios": "^1.20.0",
-    "homebridge-lib": "^7.1.4"
+    "build": "sh scripts/build.sh",
+    "check": "sh scripts/check.sh",
+    "test": "node --test test/*.test.js",
+    "test:crash": "sh scripts/test-crash.sh"
   },
   "devDependencies": {
-    "@eslint/js": "^9.21.0",
-    "@types/jest": "^29.5.14",
-    "@types/node": "^22.13.5",
-    "dotenv": "^16.4.7",
-    "eslint": "^9.21.0",
-    "homebridge": "^2.0.0-beta.0",
-    "jest": "^29.7.0",
-    "nodemon": "^3.1.9",
-    "rimraf": "^6.0.1",
-    "ts-jest": "^29.2.6",
-    "ts-node": "^10.9.2",
-    "typescript": "^5.7.3",
-    "typescript-eslint": "^8.24.1"
+    "homebridge": "2.6.0"
   }
 }
